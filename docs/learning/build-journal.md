@@ -65,7 +65,7 @@ Files with novel logic: `src/lib/api-client.ts`, `src/hooks/*.ts`, `src/componen
 Reviewer focus:
 - `src/components/BookingDashboard.tsx` around mutation invalidation and role-aware rendering.
 - `src/hooks/useAppointments.ts` around cache invalidation after booking and cancellation.
-- `src/components/AdminAvailabilityForms.tsx` around timezone conversion for admin time-off input.
+- `src/components/AdminAvailabilityForms.tsx` around timezone conversion for admin time-off input. Note what the code actually does: `new Date(startsAt).toISOString()` at lines 72-73 interprets the `datetime-local` value in the **admin's browser timezone**, not the staff member's `timezone`, and throws `RangeError` when a field is left empty (the empty-field case was verified with Node). This is the review comment a senior should leave on this slice.
 Junior reviewer blind spot: approving local state as if it were the source of truth for bookings.
 
 ### Slice 5 - Tests and teaching docs
@@ -75,4 +75,23 @@ Reviewer focus:
 - `tests/auth-permissions.test.ts` around a real forbidden-path assertion.
 - `tests/appointment-transition.test.ts` around invalid cancellation.
 - `docs/learning/flow-traces.md` around the request order and exact file paths.
-Junior reviewer blind spot: assuming docs are accurate without checking they reference the actual generated functions and files.
+Junior reviewer blind spot: assuming docs are accurate without checking they reference the actual generated functions and files. (This happened here: the original traces put body parsing before the auth guard and claimed schema failures return 400. Both are corrected in `docs/architecture/request-lifecycle.md`.)
+
+## What the import left unfinished (verified by reading)
+
+The repository arrived as a single commit (`git log` shows one: "Import appointment-booking-system from Organized Desktop"), so the stages above describe intent, not recorded history. Comparing that intent with the files:
+
+- **Dependencies.** `package.json:14-20` declares `@tanstack/react-query`, `next`, `react`, `react-dom` and `zod`, but **not `@prisma/client`**, which `src/lib/db.ts:6` imports. The `prisma` CLI is a devDependency (line 27). Nothing configures a `prisma.seed` command or a TypeScript runner for `prisma/seed.ts`, so the "Demo users are seeded in `prisma/seed.ts`" hint in `src/components/LoginForm.tsx:52` needs a manual step that is not documented in the repo.
+- **No environment template.** `.gitignore` excludes `.env` but allows `.env.example`; no `.env.example` is committed. `DATABASE_URL` (`schema.prisma:12`) is the only variable the code reads besides `NODE_ENV`.
+- **Seed data.** `prisma/seed.ts` creates three users (lines 11-53) and one staff profile (lines 33-42) but **no working-hours rules**, so a freshly seeded calendar shows every slot closed. Demo credentials are `admin@acme.test` / `Admin123!`, `staff@acme.test` / `Staff123!`, `client@acme.test` / `Client123!` (lines 7-9, 12, 23, 45), and the login form pre-fills the client pair (`LoginForm.tsx:15-16`).
+- **Stage 6 claim check.** "test permission rejection, validation rejection, invalid transitions, and scoping separately" is accurate: one test each, four in total.
+
+## If you were to continue the build (ordered by risk)
+
+1. Map `ZodError` to 400 in `toErrorResponse` (`src/lib/errors.ts:54-66`). Every bad request is a 500 today.
+2. Fix the midnight wrap in `isWithinWorkingHours` (`src/lib/availability/schedule.ts:72`, `:79`). It lets clients book outside working hours.
+3. Cap the availability span and cache the `Intl.DateTimeFormat` (`appointmentSchemas.ts:17-21`, `schedule.ts:28-38`).
+4. Align slots to a grid, for example by flooring `from` to the slot size, and reject off-grid `startsAt` in `bookAppointment`.
+5. Scope the cancel lookup, and make the cancel update conditional on `status: "BOOKED"`.
+6. Wrap `createUser` + `createStaffProfile` in `prisma.$transaction`.
+7. Add `@prisma/client`, a seed command, an `.env.example`, and a default working-hours rule to the seed.
